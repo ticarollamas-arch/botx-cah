@@ -84,33 +84,23 @@ Se uma operação ficar com resultado desconhecido, confira no app e rode `pytho
 - **2FA:** o robô não contorna. Se a conta pedir, ele pergunta o código (quando a versão da biblioteca suporta).
 - **Sua API de login:** opcional, veja `docs/INTEGRACAO_LOGIN.md`.
 - **Voz:** local (`termux-tts-speak`), sem serviço externo.
-- **IA de linguagem: Ollama local** (sem Groq, sem OpenAI). Veja a seção abaixo.
+- **IA de linguagem: Groq** (`openai/gpt-oss-20b`). Veja a seção abaixo.
 - **Leveza:** Python puro, sem pandas, numpy, scikit-learn ou OpenCV, porque esses pesam muito no Termux. Os indicadores e a regressão logística foram escritos à mão.
 
-## 🤖 IA local (Ollama)
+## 🤖 IA Groq
 
-A IA explica em português cada entrada e cada resultado, aparece no painel e fala pela voz. **Ela não decide nada:** quem decide são os agentes e as regras de risco.
+A IA explica em português cada entrada e cada resultado, aparece no painel e fala pela voz. **Ela não decide nada:** quem decide são os agentes e as regras de risco. Nada é instalado no celular: ela roda na nuvem da Groq.
 
-**No próprio celular:**
-```bash
-pkg install ollama
-ollama serve &
-ollama pull qwen2.5:0.5b
-```
-**No PC com Kali, na mesma rede Wi-Fi** (mais rápido):
-```bash
-OLLAMA_HOST=0.0.0.0 ollama serve &
-ollama pull qwen2.5:3b
-```
-e no `.env` do celular: `OLLAMA_URL=http://IP-DO-PC:11434` e `OLLAMA_MODELO=qwen2.5:3b`.
+1. Crie uma chave grátis em **console.groq.com/keys**.
+2. Rode `bash install.sh` e cole a chave quando ele pedir (ela não aparece na tela). Ou coloque direto no `.env`: `GROQ_API_KEY=gsk_...`
 
 | `.env` | Para que serve |
 |---|---|
-| `IA_LOCAL=1` | liga (0 desliga) |
-| `OLLAMA_URL` | onde o Ollama está rodando |
-| `OLLAMA_MODELO` | modelo de pesos abertos (`qwen2.5:0.5b` é o mais leve) |
+| `IA_ATIVA=1` | liga (0 desliga) |
+| `GROQ_API_KEY` | sua chave (nunca suba o `.env` no GitHub) |
+| `GROQ_MODELO` | padrão `openai/gpt-oss-20b` |
 
-Se o Ollama estiver desligado, o robô avisa e continua operando normalmente, só sem as explicações.
+Se a chave estiver errada, o modelo não existir mais, ou faltar internet, o painel mostra o motivo e o robô continua operando, só sem as explicações.
 
 ## ⚠️ Aviso honesto
 Nenhuma estratégia de opções binárias tem lucro garantido. O backtest compara o robô com entradas aleatórias: se não superar o acaso, **fique na demo**. A CVM emitiu stop order contra a oferta da IQ Option no Brasil.

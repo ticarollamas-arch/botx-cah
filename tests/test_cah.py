@@ -300,53 +300,73 @@ def test_login_pede_email_e_senha(monkeypatch, capsys):
     assert "exemplo" not in " ".join(perguntas)
 
 
-def _ollama_falso(modelos=("qwen2.5:0.5b",)):
+
+def _groq_falso(modelos=("openai/gpt-oss-20b",), chave="gsk_teste"):
     import json, threading
     from http.server import BaseHTTPRequestHandler, HTTPServer
 
     class H(BaseHTTPRequestHandler):
+        ultimo = None
         def log_message(self, *a): pass
-        def _json(self, obj):
+        def _json(self, obj, code=200):
             b = json.dumps(obj).encode()
-            self.send_response(200); self.send_header("Content-Type", "application/json")
+            self.send_response(code); self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        def _auth(self):
+            if self.headers.get("Authorization") != f"Bearer {chave}":
+                self._json({"error": "invalid key"}, 401); return False
+            return True
         def do_GET(self):
-            self._json({"models": [{"name": m} for m in modelos]})
+            if self._auth():
+                self._json({"data": [{"id": m} for m in modelos]})
         def do_POST(self):
-            corpo = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            H.ultimo = corpo
-            self._json({"response": "Entrada de venda: tendência de baixa confirmada."})
+            if not self._auth():
+                return
+            H.ultimo = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            self._json({"choices": [{"message": {"role": "assistant",
+                        "content": "Entrada de venda: tendência de baixa confirmada."}}]})
     srv = HTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv, H
 
 
-def test_ollama_explica_sem_decidir(monkeypatch):
-    from cah.ia_local import IALocal
+def _env_groq(monkeypatch, srv, chave="gsk_teste"):
+    monkeypatch.setenv("GROQ_API_KEY", chave)
+    monkeypatch.setenv("IA_ATIVA", "1")
+    monkeypatch.setenv("GROQ_URL", f"http://127.0.0.1:{srv.server_port}/openai/v1")
+    monkeypatch.delenv("GROQ_MODELO", raising=False)
+
+
+def test_groq_explica_sem_decidir(monkeypatch):
+    from cah.ia import IA
     from cah.agentes import Decisao
-    srv, H = _ollama_falso()
-    monkeypatch.setenv("IA_LOCAL", "1")
-    monkeypatch.setenv("OLLAMA_URL", f"http://127.0.0.1:{srv.server_port}")
-    ia = IALocal()
+    srv, H = _groq_falso()
+    _env_groq(monkeypatch, srv)
+    ia = IA()
     ok, msg = ia.verificar()
     assert ok and ia.status == "online"
     d = Decisao(PUT, "EURUSD", 1.7e9, 1, "rompimento de baixa", favor=["MACD negativo"])
     assert "baixa" in ia.explicar_decisao(d)
-    assert H.ultimo["model"] == "qwen2.5:0.5b" and H.ultimo["stream"] is False
+    assert H.ultimo["model"] == "openai/gpt-oss-20b"
+    assert H.ultimo["messages"][0]["role"] == "system"
     assert d.estado == PUT          # a IA não altera a decisão
     srv.shutdown()
 
 
-def test_ollama_desligado_ou_sem_modelo(monkeypatch):
-    from cah.ia_local import IALocal
-    monkeypatch.setenv("IA_LOCAL", "0")
-    assert IALocal().verificar()[0] is False
-    srv, _ = _ollama_falso(modelos=("llama3.2:1b",))
-    monkeypatch.setenv("IA_LOCAL", "1")
-    monkeypatch.setenv("OLLAMA_URL", f"http://127.0.0.1:{srv.server_port}")
-    ia = IALocal()
+def test_groq_chave_errada_modelo_ausente_offline(monkeypatch):
+    from cah.ia import IA
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    assert IA().verificar()[0] is False                     # sem chave → desligada
+    srv, _ = _groq_falso()
+    _env_groq(monkeypatch, srv, chave="gsk_errada")
+    ia = IA()
     ok, msg = ia.verificar()
-    assert not ok and "ollama pull" in msg and ia.gerar("x") is None
+    assert not ok and ia.status == "chave inválida" and ia.gerar("x") is None
     srv.shutdown()
-    monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:9")
-    assert IALocal().verificar()[0] is False   # offline → robô segue sem IA
+    srv, _ = _groq_falso(modelos=("openai/gpt-oss-120b", "openai/gpt-oss-20b-v2"))
+    _env_groq(monkeypatch, srv)
+    ok, msg = IA().verificar()
+    assert not ok and "GROQ_MODELO" in msg
+    srv.shutdown()
+    monkeypatch.setenv("GROQ_URL", "http://127.0.0.1:9/openai/v1")
+    assert IA().verificar()[0] is False                     # offline → robô segue sem IA

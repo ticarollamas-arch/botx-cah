@@ -110,7 +110,7 @@ def render(s) -> str:
     ia = getattr(s, "ia", None)
     if ia is not None and ia.ativa:
         cor = VERDE if ia.status == "online" else VERM
-        L.append(f" {ROXO}IA local{R} {cor}{ia.status}{R} {CINZA}{ia.modelo}{R}")
+        L.append(f" {ROXO}IA {ia.nome}{R} {cor}{ia.status}{R} {CINZA}{ia.modelo}{R}")
         if s.ia_texto:
             L += quebrar(s.ia_texto, larg)
         L.append(sep)

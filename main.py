@@ -17,7 +17,7 @@ from cah import auth_externa
 from cah.agentes import BLOQUEADO, DADOS_INSUF, DESCONECTADO, Contexto, DecisionEngine
 from cah.aprendizado import Aprendizado
 from cah.config import BASE, carregar, ler_env
-from cah.ia_local import IALocal
+from cah.ia import IA
 from cah.corretora import CorretoraIQ, ErroAmbiente, ErroAutenticacao, SimuladorLocal
 from cah.indicadores import normalizar
 from cah.memoria import Memoria
@@ -53,7 +53,7 @@ class Robo:
         self.saldo_demo = None
         self.hora = time.time()
         self.mensagem = ""
-        self.ia = IALocal()
+        self.ia = IA()
         self.ia_texto = ""
         self._tarefas_ia = set()
         self.pausado = False
@@ -144,7 +144,7 @@ class Robo:
         self.ativo, self.payout = novo, pay
 
     def ia_em_segundo_plano(self, fn, *a, falar=False):
-        """Chama o Ollama sem travar o robô. A IA só explica; nunca decide."""
+        """Chama a Groq sem travar o robô. A IA só explica; nunca decide."""
         if self.ia.status != "online":
             return
         async def tarefa():
