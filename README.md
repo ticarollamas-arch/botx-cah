@@ -26,6 +26,10 @@ python main.py
 
 Se errar a senha, ele mostra o motivo e deixa tentar de novo (3 vezes).
 
+**Conferir a conta:** `python main.py --diagnostico` faz login, mostra qual conta está ativa e os saldos DEMO e REAL, e sai.
+No painel aparece `DEMO 10000.00  real 0.00 (não usado)`, atualizado a cada 15 s.
+**No app da IQ Option, as operações do robô aparecem na "Conta de prática"**, não na conta real.
+
 | Outros comandos | O que faz |
 |---|---|
 | `python backtest.py --ativo EURUSD-OTC --velas 3000` | Testa a estratégia no histórico real |

@@ -91,8 +91,9 @@ def render(s) -> str:
     acc = f"{r.assertividade:.0%}" if r.assertividade is not None else "-"
     pl = r.lucro_dia
     L.append(f" Saldo virtual {ROXO_F}R$ {r.saldo_virtual:.2f}{R}")
-    if s.saldo_demo is not None:
-        L.append(f" Saldo demo corretora {s.saldo_demo:.2f}")
+    demo = f"{s.saldo_demo:.2f}" if s.saldo_demo is not None else "-"
+    real = f"{s.saldo_real:.2f}" if getattr(s, "saldo_real", None) is not None else "-"
+    L.append(f" {VERDE}DEMO {demo}{R}  {CINZA}real {real} (não usado){R}")
     L.append(f" Hoje {VERDE if pl >= 0 else VERM}{pl:+.2f}{R}  W/L/E {r.vitorias}/{r.derrotas}/{r.empates}  acerto {acc}")
     L.append(f" Drawdown máx {r.drawdown_max:.2f}  derrotas seguidas {r.derrotas_seguidas}/{r.r.max_derrotas_seguidas}")
     L.append(f" {CINZA}Entrada {r.r.entrada:.2f} · stop +{r.r.stop_gain:.0f}/-{r.r.stop_loss:.0f} · sem gale{R}")

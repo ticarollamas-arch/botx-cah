@@ -370,3 +370,36 @@ def test_groq_chave_errada_modelo_ausente_offline(monkeypatch):
     srv.shutdown()
     monkeypatch.setenv("GROQ_URL", "http://127.0.0.1:9/openai/v1")
     assert IA().verificar()[0] is False                     # offline → robô segue sem IA
+
+
+def test_saldos_demo_e_real_separados():
+    from cah.corretora import CorretoraIQ
+
+    class FakeAPI:
+        def get_balances(self):
+            return {"msg": [{"type": 1, "amount": 0}, {"type": 4, "amount": 9876.5}, {"type": 2, "amount": 5}]}
+        def get_balance_mode(self): return "PRACTICE"
+    c = CorretoraIQ.__new__(CorretoraIQ)
+    c.api = FakeAPI()
+    assert c.saldos() == {"REAL": 0.0, "PRACTICE": 9876.5}
+    assert c.saldo() == 9876.5            # o robô usa SEMPRE o saldo de prática
+
+
+def test_saldo_demo_atualiza_depois_da_operacao():
+    import main as M
+    from dataclasses import replace
+    from cah.agentes import Decisao
+    with tempfile.TemporaryDirectory() as d:
+        cfg = replace(Config(), db=os.path.join(d, "t.db"), voz=False)
+        sim = SimuladorLocal(semente=5, velocidade=600)
+        robo = M.Robo(cfg, sim, Memoria(cfg.db), M.Voz(False), painel=False)
+
+        async def run():
+            await robo.conectar()
+            antes = robo.saldo_demo
+            dec = Decisao(CALL, "EURUSD", sim.hora_servidor(), 1, "teste")
+            await robo.operar(dec, robo.memoria.registrar(dec))
+            return antes
+        antes = asyncio.run(run())
+        assert robo.saldo_real == 0.0
+        assert robo.saldo_demo == antes + robo.risco.lucro_dia

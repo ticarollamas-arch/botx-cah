@@ -71,8 +71,27 @@ class CorretoraIQ:
             return False
 
     # ---------- dados ----------
+    TIPOS = {1: "REAL", 4: "PRACTICE"}
+
+    def saldos(self):
+        """Saldo de cada conta direto da corretora: {'PRACTICE': demo, 'REAL': real}."""
+        out = {}
+        try:
+            for b in (self.api.get_balances() or {}).get("msg", []):
+                t = self.TIPOS.get(b.get("type"))
+                if t:
+                    out[t] = float(b.get("amount", 0))
+        except Exception:
+            pass
+        if "PRACTICE" not in out and self.modo() == "PRACTICE":
+            try:
+                out["PRACTICE"] = float(self.api.get_balance())
+            except Exception:
+                pass
+        return out
+
     def saldo(self):
-        return float(self.api.get_balance())
+        return self.saldos().get("PRACTICE")
 
     def hora_servidor(self):
         try:
@@ -178,6 +197,9 @@ class SimuladorLocal:
 
     def saldo(self):
         return self.saldo_demo
+
+    def saldos(self):
+        return {"PRACTICE": self.saldo_demo, "REAL": 0.0}
 
     def hora_servidor(self):
         return self._t0 + (time.time() - self._t0_real) * self.vel

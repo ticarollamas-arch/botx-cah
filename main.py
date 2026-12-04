@@ -51,6 +51,7 @@ class Robo:
         self.ativo, self.payout = None, None
         self.velas, self.ultima_decisao = [], None
         self.saldo_demo = None
+        self.saldo_real = None
         self.hora = time.time()
         self.mensagem = ""
         self.ia = IA()
@@ -98,8 +99,8 @@ class Robo:
         if modo != "PRACTICE":
             raise Parada(f"ambiente diferente do demonstrativo ({modo})")
         self.conectado = True
-        self.saldo_demo = await self.chamar(self.corretora.saldo)
-        self.log(f"Conectado na conta DEMO. Saldo demo: {self.saldo_demo}")
+        await self.atualizar_saldos()
+        self.log(f"Conectado. Operando na DEMO: {self.saldo_demo} | Real (não usado): {self.saldo_real}")
 
     async def reconectar(self):
         for tentativa in range(1, 4):
@@ -142,6 +143,26 @@ class Robo:
             self.voz.falar(f"Trocando para {novo.replace('-OTC', ' OTC')}, payout {pay*100:.0f} por cento.")
             self.log(f"Par escolhido: {novo} (payout {pay*100:.0f}%) entre {len(cand)} disponíveis")
         self.ativo, self.payout = novo, pay
+
+    async def atualizar_saldos(self):
+        try:
+            s = await self.chamar(self.corretora.saldos)
+        except Exception:
+            return
+        if s.get("PRACTICE") is not None:
+            self.saldo_demo = s["PRACTICE"]
+        if s.get("REAL") is not None:
+            self.saldo_real = s["REAL"]
+
+    async def saldo_loop(self):
+        """Atualiza os saldos da corretora a cada 15 s (só quando não há operação aberta)."""
+        while not self.parar:
+            for _ in range(15):
+                if self.parar:
+                    return
+                await asyncio.sleep(1)
+            if self.conectado and not self.risco.pendente:
+                await self.atualizar_saldos()
 
     def ia_em_segundo_plano(self, fn, *a, falar=False):
         """Chama a Groq sem travar o robô. A IA só explica; nunca decide."""
@@ -202,10 +223,16 @@ class Robo:
             res = "DESCONHECIDO" if lucro is None else "WIN" if lucro > 0 else "LOSS" if lucro < 0 else "EMPATE"
             dec.resultado, dec.lucro = res, lucro
             self.memoria.atualizar_resultado(id_dec, res, lucro)
-            try:
-                self.saldo_demo = await self.chamar(self.corretora.saldo)
-            except Exception:
-                pass
+            antes = self.saldo_demo
+            await self.atualizar_saldos()
+            if lucro and antes is not None and self.saldo_demo is not None:
+                if abs(self.saldo_demo - antes) < 0.001:
+                    await asyncio.sleep(3)          # a corretora às vezes demora para refletir
+                    await self.atualizar_saldos()
+                if abs(self.saldo_demo - antes) < 0.001:
+                    self.log("Atenção: o saldo demo da corretora não mudou. No app, abra a 'Conta de prática' para conferir.")
+                else:
+                    self.log(f"Saldo demo: {antes:.2f} → {self.saldo_demo:.2f}")
             txt = {"WIN": "Vitória", "LOSS": "Derrota", "EMPATE": "Empate"}.get(res, "Resultado desconhecido")
             self.voz.falar(f"Operação demonstrativa encerrada. {txt}.")
             self.log(f"RESULTADO {res} {lucro if lucro is not None else ''} | hoje {self.risco.lucro_dia:+.2f} | saldo virtual {self.risco.saldo_virtual:.2f}")
@@ -343,7 +370,7 @@ async def rodar(robo):
         antigo = termios.tcgetattr(fd)
         tty.setcbreak(fd)
         loop.add_reader(fd, lambda: robo.tecla(sys.stdin.read(1)))
-    tarefas = [asyncio.create_task(robo.ciclo())]
+    tarefas = [asyncio.create_task(robo.ciclo()), asyncio.create_task(robo.saldo_loop())]
     if robo.painel:
         tarefas.append(asyncio.create_task(robo.painel_loop()))
     try:
@@ -409,6 +436,7 @@ def main():
     ap.add_argument("--sem-painel", action="store_true", help="só log em texto")
     ap.add_argument("--sem-voz", action="store_true")
     ap.add_argument("--minutos", type=float, default=0, help="encerra após N minutos (0 = sem limite)")
+    ap.add_argument("--diagnostico", action="store_true", help="faz login, mostra conta ativa e saldos, e sai")
     ap.add_argument("--liberar", action="store_true",
                     help="depois de conferir no app uma operação com resultado desconhecido, libera o robô")
     a = ap.parse_args()
@@ -427,6 +455,12 @@ def main():
     else:
         corretora = tela_login()
         if corretora is None:
+            return
+        if a.diagnostico:
+            s = corretora.saldos()
+            print(f"\n  Conta ativa: {corretora.modo()}")
+            print(f"  Saldo DEMO (prática): {s.get('PRACTICE')}")
+            print(f"  Saldo REAL: {s.get('REAL')}  (o robô nunca usa)")
             return
     robo = Robo(cfg, corretora, Memoria(cfg.db), Voz(cfg.voz and not a.sem_voz), painel=not a.sem_painel)
 
