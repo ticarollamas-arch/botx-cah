@@ -298,3 +298,55 @@ def test_login_pede_email_e_senha(monkeypatch, capsys):
     assert recebido == {"email": "carol@teste.com", "senha": "minhasenha", "conta": "PRACTICE"}
     assert any("E-mail" in p for p in perguntas) and any("Senha" in p for p in perguntas)
     assert "exemplo" not in " ".join(perguntas)
+
+
+def _ollama_falso(modelos=("qwen2.5:0.5b",)):
+    import json, threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def _json(self, obj):
+            b = json.dumps(obj).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        def do_GET(self):
+            self._json({"models": [{"name": m} for m in modelos]})
+        def do_POST(self):
+            corpo = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            H.ultimo = corpo
+            self._json({"response": "Entrada de venda: tendência de baixa confirmada."})
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, H
+
+
+def test_ollama_explica_sem_decidir(monkeypatch):
+    from cah.ia_local import IALocal
+    from cah.agentes import Decisao
+    srv, H = _ollama_falso()
+    monkeypatch.setenv("IA_LOCAL", "1")
+    monkeypatch.setenv("OLLAMA_URL", f"http://127.0.0.1:{srv.server_port}")
+    ia = IALocal()
+    ok, msg = ia.verificar()
+    assert ok and ia.status == "online"
+    d = Decisao(PUT, "EURUSD", 1.7e9, 1, "rompimento de baixa", favor=["MACD negativo"])
+    assert "baixa" in ia.explicar_decisao(d)
+    assert H.ultimo["model"] == "qwen2.5:0.5b" and H.ultimo["stream"] is False
+    assert d.estado == PUT          # a IA não altera a decisão
+    srv.shutdown()
+
+
+def test_ollama_desligado_ou_sem_modelo(monkeypatch):
+    from cah.ia_local import IALocal
+    monkeypatch.setenv("IA_LOCAL", "0")
+    assert IALocal().verificar()[0] is False
+    srv, _ = _ollama_falso(modelos=("llama3.2:1b",))
+    monkeypatch.setenv("IA_LOCAL", "1")
+    monkeypatch.setenv("OLLAMA_URL", f"http://127.0.0.1:{srv.server_port}")
+    ia = IALocal()
+    ok, msg = ia.verificar()
+    assert not ok and "ollama pull" in msg and ia.gerar("x") is None
+    srv.shutdown()
+    monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:9")
+    assert IALocal().verificar()[0] is False   # offline → robô segue sem IA

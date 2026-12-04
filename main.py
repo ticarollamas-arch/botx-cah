@@ -17,6 +17,7 @@ from cah import auth_externa
 from cah.agentes import BLOQUEADO, DADOS_INSUF, DESCONECTADO, Contexto, DecisionEngine
 from cah.aprendizado import Aprendizado
 from cah.config import BASE, carregar, ler_env
+from cah.ia_local import IALocal
 from cah.corretora import CorretoraIQ, ErroAmbiente, ErroAutenticacao, SimuladorLocal
 from cah.indicadores import normalizar
 from cah.memoria import Memoria
@@ -52,6 +53,9 @@ class Robo:
         self.saldo_demo = None
         self.hora = time.time()
         self.mensagem = ""
+        self.ia = IALocal()
+        self.ia_texto = ""
+        self._tarefas_ia = set()
         self.pausado = False
         self.parar = False
         self._ult_troca = 0
@@ -139,6 +143,24 @@ class Robo:
             self.log(f"Par escolhido: {novo} (payout {pay*100:.0f}%) entre {len(cand)} disponíveis")
         self.ativo, self.payout = novo, pay
 
+    def ia_em_segundo_plano(self, fn, *a, falar=False):
+        """Chama o Ollama sem travar o robô. A IA só explica; nunca decide."""
+        if self.ia.status != "online":
+            return
+        async def tarefa():
+            try:
+                txt = await asyncio.wait_for(asyncio.to_thread(fn, *a), timeout=self.ia.timeout + 5)
+            except Exception:
+                txt = None
+            if txt:
+                self.ia_texto = txt
+                self.log(f"IA: {txt}")
+                if falar:
+                    self.voz.falar(txt)
+        t = asyncio.create_task(tarefa())
+        self._tarefas_ia.add(t)
+        t.add_done_callback(self._tarefas_ia.discard)
+
     def falar_hora(self):
         agora = datetime.fromtimestamp(self.hora)
         slot = (agora.hour * 60 + agora.minute) // self.cfg.falar_hora_min
@@ -187,6 +209,9 @@ class Robo:
             txt = {"WIN": "Vitória", "LOSS": "Derrota", "EMPATE": "Empate"}.get(res, "Resultado desconhecido")
             self.voz.falar(f"Operação demonstrativa encerrada. {txt}.")
             self.log(f"RESULTADO {res} {lucro if lucro is not None else ''} | hoje {self.risco.lucro_dia:+.2f} | saldo virtual {self.risco.saldo_virtual:.2f}")
+            if lucro is not None:
+                self.ia_em_segundo_plano(self.ia.explicar_resultado, dec, self.risco.lucro_dia,
+                                         self.risco.derrotas_seguidas, falar=True)
             if lucro is None:
                 raise Parada("resultado da operação anterior desconhecido")
             self._resultados += 1
@@ -199,6 +224,8 @@ class Robo:
             await self.conectar()                                      # 1-3
             self.log(f"Banca virtual R$ {self.risco.saldo_virtual:.2f}, entrada fixa R$ {self.risco.r.entrada:.2f}")  # 4
             self.log(self.aprendizado.reavaliar())
+            ok_ia, msg_ia = await self.chamar(self.ia.verificar)
+            self.log(msg_ia)
             await self.escolher_ativo(forcar=True)
             self.hora = await self.chamar(self.corretora.hora_servidor)
             self.voz.falar("Convites Cah iniciado na conta demonstração. " + frase_hora(datetime.fromtimestamp(self.hora), self.ativo))
@@ -241,6 +268,8 @@ class Robo:
                                self.cfg.janela_entrada_seg, self.cfg.latencia_max_seg, self.cfg.expiracao_min)
                 dec = self.engine.decidir(ctx)                         # 6-9
                 self.ultima_decisao = dec
+                if dec.direcao:
+                    self.ia_em_segundo_plano(self.ia.explicar_decisao, dec)
                 id_dec = self.memoria.registrar(dec)                   # 10
                 self.log(f"{dec.estado} {dec.ativo}: {dec.justificativa}")
                 self.falar_hora()
