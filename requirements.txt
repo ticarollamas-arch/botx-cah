@@ -1,0 +1,7 @@
+# O robô usa só a biblioteca padrão do Python (leve para Termux).
+# Conexão com a IQ Option (biblioteca comunitária, não oficial):
+requests
+websocket-client==0.56.0
+iqoptionapi @ git+https://github.com/lukefeix/iqoptionapi.git
+# Opcional, só para rodar os testes:
+pytest

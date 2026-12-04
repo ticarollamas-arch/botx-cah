@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""CONVITES CAH — IA Bot autônomo (somente conta DEMONSTRAÇÃO).
+
+  python main.py --simulador          # testa sem internet/login
+  python main.py                      # IQ Option, conta PRACTICE
+Teclas: p = pausar/continuar | v = voz | x = parada de emergência | q = sair
+"""
+import argparse
+import asyncio
+import getpass
+import os
+import sys
+import time
+from datetime import date, datetime
+
+from cah import auth_externa
+from cah.agentes import BLOQUEADO, DADOS_INSUF, DESCONECTADO, Contexto, DecisionEngine
+from cah.aprendizado import Aprendizado
+from cah.config import BASE, carregar, ler_env
+from cah.corretora import CorretoraIQ, ErroAmbiente, ErroAutenticacao, SimuladorLocal
+from cah.indicadores import normalizar
+from cah.memoria import Memoria
+from cah.painel import render
+from cah.risco import GerenciadorRisco
+from cah.voz import Voz, frase_hora
+
+
+class Parada(Exception):
+    """Interrupção obrigatória da máquina de estados."""
+
+
+class Robo:
+    def __init__(self, cfg, corretora, memoria, voz, painel=True):
+        self.cfg, self.corretora, self.memoria, self.voz = cfg, corretora, memoria, voz
+        self.risco = GerenciadorRisco(cfg.risco)
+        inicio_dia = datetime.combine(date.today(), datetime.min.time()).timestamp()
+        total, dia, seguidas, desconhecido = memoria.estado_do_dia(inicio_dia)
+        self.risco.saldo_virtual = cfg.risco.banca_inicial + total
+        self.risco.pico = max(self.risco.pico, self.risco.saldo_virtual)
+        self.risco.lucro_dia, self.risco.derrotas_seguidas = dia, seguidas
+        self.risco.resultado_desconhecido = desconhecido
+        self.aprendizado = Aprendizado(memoria, cfg.risco.payout_referencia, cfg.min_amostras_ml)
+        self.engine = DecisionEngine(self.risco, self.aprendizado)
+        self.painel = painel
+        self.vel = getattr(corretora, "vel", 1.0)
+        self.lock = asyncio.Lock()
+        self.estado = "INICIANDO"
+        self.auth_ok = False
+        self.conectado = False
+        self.ativo, self.payout = None, None
+        self.velas, self.ultima_decisao = [], None
+        self.saldo_demo = None
+        self.hora = time.time()
+        self.mensagem = ""
+        self.pausado = False
+        self.parar = False
+        self._ult_troca = 0
+        self._ult_hora_falada = None
+        self._resultados = 0
+        self._log = open(os.path.join(os.path.dirname(cfg.db), "robo.log"), "a", encoding="utf-8")
+
+    # ---------- utilidades ----------
+    async def chamar(self, fn, *a, timeout=30):
+        return await asyncio.wait_for(asyncio.to_thread(fn, *a), timeout=timeout)
+
+    def log(self, msg):
+        self.mensagem = msg
+        linha = f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {msg}"
+        self._log.write(linha + "\n")
+        self._log.flush()
+        if not self.painel:
+            print(linha, flush=True)
+
+    async def dormir(self, seg_servidor):
+        fim = time.time() + seg_servidor / self.vel
+        while time.time() < fim and not self.parar:
+            await asyncio.sleep(min(0.25, max(0.0, fim - time.time())))
+
+    # ---------- etapas ----------
+    async def conectar(self):
+        ok, motivo = auth_externa.validar()
+        self.log(motivo)
+        if not ok:
+            raise Parada(f"erro de autenticação: {motivo}")
+        try:
+            await self.chamar(self.corretora.conectar, timeout=60)
+        except ErroAutenticacao as e:
+            raise Parada(f"erro de autenticação: {e}")
+        except ErroAmbiente as e:
+            raise Parada(f"ambiente diferente do demonstrativo: {e}")
+        self.auth_ok = True
+        modo = await self.chamar(self.corretora.modo)
+        if modo != "PRACTICE":
+            raise Parada(f"ambiente diferente do demonstrativo ({modo})")
+        self.conectado = True
+        self.saldo_demo = await self.chamar(self.corretora.saldo)
+        self.log(f"Conectado na conta DEMO. Saldo demo: {self.saldo_demo}")
+
+    async def reconectar(self):
+        for tentativa in range(1, 4):
+            self.estado = "DESCONECTADO"
+            self.log(f"Conexão perdida. Reconectando ({tentativa}/3)...")
+            try:
+                await self.chamar(self.corretora.conectar, timeout=60)
+                if await self.chamar(self.corretora.modo) != "PRACTICE":
+                    raise Parada("ambiente diferente do demonstrativo após reconexão")
+                self.conectado = True
+                return True
+            except Parada:
+                raise
+            except Exception as e:
+                self.log(f"Falha ao reconectar: {e}")
+                await self.dormir(10 * tentativa)
+        return False
+
+    async def escolher_ativo(self, forcar=False):
+        if not forcar and time.time() - self._ult_troca < self.cfg.reavaliar_pares_min * 60 / self.vel and self.ativo:
+            return
+        self._ult_troca = time.time()
+        suportados = self.corretora.ativos_suportados(self.cfg.pares)
+        abertos = await self.chamar(self.corretora.abertos, suportados, timeout=60)
+        pays = await self.chamar(self.corretora.payouts, abertos, timeout=60)
+        cand = []
+        for p in abertos:
+            pay = pays.get(p)
+            if pay is None or pay < self.cfg.risco.payout_minimo:
+                continue
+            w, l = self.memoria.estatistica(ativo=p)
+            cand.append((pay, (w / (w + l)) if w + l >= 20 else 0.5, p))
+        cand.sort(reverse=True)
+        if not cand:
+            self.ativo, self.payout = None, None
+            self.log("Nenhum par aberto com payout suficiente agora.")
+            return
+        pay, _, novo = cand[0]
+        if novo != self.ativo:
+            self.voz.falar(f"Trocando para {novo.replace('-OTC', ' OTC')}, payout {pay*100:.0f} por cento.")
+            self.log(f"Par escolhido: {novo} (payout {pay*100:.0f}%) entre {len(cand)} disponíveis")
+        self.ativo, self.payout = novo, pay
+
+    def falar_hora(self):
+        agora = datetime.fromtimestamp(self.hora)
+        slot = (agora.hour * 60 + agora.minute) // self.cfg.falar_hora_min
+        if slot != self._ult_hora_falada:
+            self._ult_hora_falada = slot
+            self.voz.falar(frase_hora(agora, self.ativo))
+
+    async def esperar_vela(self):
+        self.hora = await self.chamar(self.corretora.hora_servidor)
+        falta = self.cfg.vela_seg - (self.hora % self.cfg.vela_seg)
+        await self.dormir(falta + 0.3)
+
+    async def operar(self, dec, id_dec):
+        async with self.lock:                  # nunca duas operações ao mesmo tempo
+            self.risco.abrir()
+            self.estado = "AGUARDANDO_RESULTADO"
+            valor = self.risco.valor_entrada()  # sempre fixo
+            nome = dec.ativo.replace("-OTC", " OTC")
+            self.voz.falar(f"Nova hipótese registrada. {dec.direcao.upper()} em {nome}.")
+            self.log(f"ENTRADA {dec.estado} {dec.ativo} R$ {valor:.2f} exp {dec.expiracao_min}min — {dec.justificativa}")
+            try:
+                ok, oid = await self.chamar(self.corretora.comprar, valor, dec.ativo, dec.direcao, dec.expiracao_min)
+            except ErroAmbiente as e:
+                self.risco.pendente = False
+                raise Parada(str(e))
+            except Exception as e:
+                ok, oid = False, str(e)
+            if not ok:
+                self.risco.pendente = False
+                self.memoria.atualizar_resultado(id_dec, "RECUSADA", None)
+                self.log(f"Corretora recusou a ordem: {oid}")
+                return
+            espera = dec.expiracao_min * 60 + 240
+            try:
+                lucro = await self.chamar(self.corretora.resultado, oid, timeout=espera / self.vel + 30)
+            except Exception:
+                lucro = None
+            self.risco.registrar(lucro)
+            res = "DESCONHECIDO" if lucro is None else "WIN" if lucro > 0 else "LOSS" if lucro < 0 else "EMPATE"
+            dec.resultado, dec.lucro = res, lucro
+            self.memoria.atualizar_resultado(id_dec, res, lucro)
+            try:
+                self.saldo_demo = await self.chamar(self.corretora.saldo)
+            except Exception:
+                pass
+            txt = {"WIN": "Vitória", "LOSS": "Derrota", "EMPATE": "Empate"}.get(res, "Resultado desconhecido")
+            self.voz.falar(f"Operação demonstrativa encerrada. {txt}.")
+            self.log(f"RESULTADO {res} {lucro if lucro is not None else ''} | hoje {self.risco.lucro_dia:+.2f} | saldo virtual {self.risco.saldo_virtual:.2f}")
+            if lucro is None:
+                raise Parada("resultado da operação anterior desconhecido")
+            self._resultados += 1
+            if self._resultados % 20 == 0:
+                self.log(self.aprendizado.reavaliar())
+
+    # ---------- loop autônomo ----------
+    async def ciclo(self):
+        try:
+            await self.conectar()                                      # 1-3
+            self.log(f"Banca virtual R$ {self.risco.saldo_virtual:.2f}, entrada fixa R$ {self.risco.r.entrada:.2f}")  # 4
+            self.log(self.aprendizado.reavaliar())
+            await self.escolher_ativo(forcar=True)
+            self.hora = await self.chamar(self.corretora.hora_servidor)
+            self.voz.falar("Convites Cah iniciado na conta demonstração. " + frase_hora(datetime.fromtimestamp(self.hora), self.ativo))
+            falhas_dados = 0
+            n_ciclos = 0
+            while not self.parar:
+                if self.pausado:
+                    self.estado = "PAUSADO"
+                    await asyncio.sleep(0.5)
+                    continue
+                self.risco.virar_dia(date.today())
+                if self.risco.limite_do_dia():
+                    self.voz.falar("Limite atingido. Robô interrompido.")
+                    raise Parada("limite financeiro diário atingido: " + "; ".join(self.risco.bloqueios(self.payout)))
+                if not await self.chamar(self.corretora.conectado):
+                    self.conectado = False
+                    if not await self.reconectar():
+                        raise Parada("perda de conexão (3 tentativas falharam)")
+                await self.escolher_ativo()
+                if not self.ativo:
+                    self.estado = "BLOQUEADO"
+                    await self.dormir(60)
+                    await self.escolher_ativo(forcar=True)
+                    continue
+                self.estado = "ANALISANDO"
+                await self.esperar_vela()                              # sincroniza na abertura da vela
+                if self.parar or self.pausado:
+                    continue
+                n_ciclos += 1
+                if n_ciclos % 5 == 0:
+                    pays = await self.chamar(self.corretora.payouts, [self.ativo], timeout=60)
+                    self.payout = pays.get(self.ativo)
+                t0 = time.time()
+                bruto = await self.chamar(self.corretora.velas, self.ativo, self.cfg.vela_seg, self.cfg.qtd_velas)  # 5
+                latencia = time.time() - t0
+                self.hora = await self.chamar(self.corretora.hora_servidor)
+                velas = normalizar(bruto)
+                self.velas = [v for v in velas if v.t + self.cfg.vela_seg <= self.hora + 0.5]
+                ctx = Contexto(self.ativo, self.velas, self.hora, self.cfg.vela_seg, latencia, True, self.payout,
+                               self.cfg.janela_entrada_seg, self.cfg.latencia_max_seg, self.cfg.expiracao_min)
+                dec = self.engine.decidir(ctx)                         # 6-9
+                self.ultima_decisao = dec
+                id_dec = self.memoria.registrar(dec)                   # 10
+                self.log(f"{dec.estado} {dec.ativo}: {dec.justificativa}")
+                self.falar_hora()
+                if dec.estado == DADOS_INSUF:
+                    falhas_dados += 1
+                    if falhas_dados == 1:
+                        self.voz.falar("Aguardando informações suficientes.")
+                    if falhas_dados >= 5:
+                        raise Parada("dados desatualizados ou insuficientes em 5 ciclos seguidos")
+                    continue
+                falhas_dados = 0
+                if dec.estado == DESCONECTADO:
+                    continue
+                if dec.estado == BLOQUEADO:
+                    if self.risco.resultado_desconhecido:
+                        raise Parada("resultado da operação anterior desconhecido")
+                    if self.payout is None or self.payout < self.cfg.risco.payout_minimo:
+                        self.log("Payout indisponível/baixo: procurando outro par")
+                        await self.escolher_ativo(forcar=True)
+                    continue
+                if dec.direcao:
+                    await self.operar(dec, id_dec)                     # 11-15
+            self.estado = "PARADO"
+        except Parada as e:
+            self.estado = "PARADO" if not self.risco.limite_do_dia() else "BLOQUEADO"
+            self.log(f"ROBÔ INTERROMPIDO: {e}")
+            self.voz.falar("Robô interrompido.")
+        except asyncio.CancelledError:
+            self.estado = "PARADO"
+        finally:
+            self.parar = True
+
+    async def painel_loop(self):
+        while not self.parar:
+            try:
+                self.hora = self.corretora.hora_servidor()
+            except Exception:
+                self.hora = time.time()
+            sys.stdout.write(render(self))
+            sys.stdout.flush()
+            await asyncio.sleep(1)
+        sys.stdout.write(render(self) + "\n")
+
+    def tecla(self, ch):
+        ch = ch.lower()
+        if ch == "p":
+            self.pausado = not self.pausado
+            self.log("Pausado" if self.pausado else "Retomado")
+            if not self.pausado:
+                self.estado = "ANALISANDO"
+        elif ch == "v":
+            self.log(f"Voz {'ligada' if self.voz.alternar() else 'desligada'}")
+        elif ch in ("x", "q"):
+            self.parar = True
+            if ch == "x":
+                self.voz.falar("Parada de emergência.")
+            msg = "PARADA DE EMERGÊNCIA" if ch == "x" else "Saindo"
+            if self.risco.pendente:
+                msg += " — a operação já aberta termina sozinha (não dá para cancelar binária)"
+            self.log(msg)
+
+
+async def rodar(robo):
+    loop = asyncio.get_running_loop()
+    antigo = None
+    if sys.stdin.isatty():
+        import termios
+        import tty
+        fd = sys.stdin.fileno()
+        antigo = termios.tcgetattr(fd)
+        tty.setcbreak(fd)
+        loop.add_reader(fd, lambda: robo.tecla(sys.stdin.read(1)))
+    tarefas = [asyncio.create_task(robo.ciclo())]
+    if robo.painel:
+        tarefas.append(asyncio.create_task(robo.painel_loop()))
+    try:
+        await tarefas[0]
+        robo.parar = True
+        await asyncio.gather(*tarefas[1:], return_exceptions=True)
+    finally:
+        if antigo is not None:
+            import termios
+            loop.remove_reader(sys.stdin.fileno())
+            termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, antigo)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Convites Cah — IA Bot (somente DEMO)")
+    ap.add_argument("--simulador", action="store_true", help="usa preços simulados (sem login)")
+    ap.add_argument("--rapido", type=float, default=1.0, help="acelera o tempo no simulador (ex.: 30)")
+    ap.add_argument("--sem-painel", action="store_true", help="só log em texto")
+    ap.add_argument("--sem-voz", action="store_true")
+    ap.add_argument("--minutos", type=float, default=0, help="encerra após N minutos (0 = sem limite)")
+    ap.add_argument("--liberar", action="store_true",
+                    help="depois de conferir no app uma operação com resultado desconhecido, libera o robô")
+    a = ap.parse_args()
+
+    ler_env()
+    cfg = carregar()
+    os.makedirs(os.path.dirname(cfg.db), exist_ok=True)
+    if a.liberar:
+        m = Memoria(cfg.db)
+        n = m.db.execute("UPDATE decisoes SET resultado='VERIFICADO_MANUAL' WHERE resultado='DESCONHECIDO'").rowcount
+        m.db.commit()
+        print(f"{n} operação(ões) marcada(s) como verificada(s). Pode iniciar o robô.")
+        return
+    if a.simulador:
+        corretora = SimuladorLocal(velocidade=a.rapido)
+    else:
+        email = os.environ.get("IQ_EMAIL") or input("E-mail da IQ Option: ").strip()
+        senha = getpass.getpass("Senha da IQ Option (não aparece, não é salva): ")
+        corretora = CorretoraIQ(email, senha, pedir_2fa=lambda: input("Código 2FA: ").strip())
+        del senha
+    robo = Robo(cfg, corretora, Memoria(cfg.db), Voz(cfg.voz and not a.sem_voz), painel=not a.sem_painel)
+
+    async def com_limite():
+        if a.minutos > 0:
+            async def timer():
+                await asyncio.sleep(a.minutos * 60)
+                robo.tecla("q")
+            asyncio.create_task(timer())
+        await rodar(robo)
+
+    try:
+        asyncio.run(com_limite())
+    except KeyboardInterrupt:
+        pass
+    r = robo.risco
+    print(f"\nFim. W/L/E {r.vitorias}/{r.derrotas}/{r.empates} | hoje {r.lucro_dia:+.2f} | saldo virtual R$ {r.saldo_virtual:.2f}")
+    print(f"Log: {os.path.join(BASE, 'dados', 'robo.log')}")
+
+
+if __name__ == "__main__":
+    main()

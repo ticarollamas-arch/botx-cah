@@ -1,2 +1,85 @@
-# botx-cah
-Repositório criado automaticamente via ZipToGit
+# 💜 CONVITES CAH — IA Bot (Termux)
+
+Robô autônomo que roda **inteiro no terminal do Termux**: entra sozinho na conta **DEMONSTRAÇÃO** da IQ Option, lê as velas, troca de par sozinho (pares normais de dia, OTC à noite e no fim de semana), fala a hora e explica cada decisão por voz e na tela.
+
+> 🔒 **Só conta demo.** O código não tem opção de conta real: se a conta ativa não for `PRACTICE`, o robô para.
+
+---
+
+## 📲 Instalar (Termux)
+
+```bash
+termux-setup-storage
+cd ~/storage/downloads && unzip convites-cah.zip && cd convites-cah
+bash install.sh
+```
+Para a **voz**, instale também o app **Termux:API** (F-Droid).
+
+## ▶️ Usar
+
+| Passo | Comando | O que faz |
+|---|---|---|
+| 1 | `python main.py --simulador` | Testa tudo com preços simulados, sem login |
+| 2 | `python backtest.py --ativo EURUSD-OTC --velas 3000` | Testa a estratégia no histórico real |
+| 3 | `python main.py` | Opera sozinho na **conta demo** |
+| — | `python simulador.py --acerto 0.55` | Cenários da banca: R$ 100 até R$ 10.000 |
+| — | `python -m pytest -q` | Roda os testes |
+
+Na primeira execução, coloque seu e-mail no `.env`. A **senha é pedida a cada início** e não fica salva.
+
+**Teclas durante a execução:** `p` pausar/continuar · `v` liga/desliga voz · `x` parada de emergência · `q` sair
+
+Opções: `--sem-painel` (só log), `--sem-voz`, `--minutos 60` (para sozinho depois de 60 min).
+
+---
+
+## 🧠 Como a IA decide (7 agentes)
+
+```
+ velas ─┬─► 1 Visão ............ topos/fundos, pavios, corpo, doji
+        ├─► 2 Matemática ....... RSI, MACD, EMA 9/21/50, ATR, Bollinger, S/R, volatilidade
+        ├─► 3 Padrões .......... rompimento, falso rompimento, pullback, reversão, lateral
+        ├─► 5 Cronometragem .... relógio do servidor, abertura/fechamento da vela, latência
+        │
+        ▼
+   4 Crítico ── procura motivos para NÃO entrar
+        ▼
+   7 Aprendizado ── veta ativo/horário com histórico ruim; modelo só liga se vencer o acaso
+        ▼
+   6 Risco ─── VETO ABSOLUTO (stop, payout, operação aberta, resultado desconhecido)
+        ▼
+   DecisionEngine → CALL_SIMULADO | PUT_SIMULADO | AGUARDAR | BLOQUEADO | DADOS_INSUFICIENTES | DESCONECTADO
+```
+
+**Regra de entrada:** a Matemática e os Padrões precisam concordar na mesma direção, nenhum agente pode votar contra e o Crítico não pode achar objeção. Uma reversão só vale se a Matemática estiver neutra e a Visão concordar. O robô entra nos primeiros 4 segundos da vela de 1 minuto, com expiração de 1 minuto.
+
+Cada decisão fica salva em `dados/cah.db` com ativo, horário, indicadores, justificativa, evidências a favor e contra, qualidade dos dados, expiração e resultado. **Nenhuma "porcentagem de confiança" é inventada.**
+
+## 💰 Banca (edite em `config.json`)
+
+| Regra | Valor |
+|---|---|
+| Banca virtual | R$ 50,00 |
+| Entrada fixa | R$ 1,00 |
+| Stop gain diário | R$ 5,00 |
+| Stop loss diário | R$ 3,00 |
+| Derrotas seguidas | máx. 3 |
+| Martingale / dobrar / depósito | **proibido** (não existe no código) |
+
+O resultado do dia fica salvo: **reiniciar o robô não zera o stop**.
+
+## 🛑 Paradas obrigatórias
+Perda de conexão (após 3 tentativas) · dados desatualizados em 5 ciclos seguidos · erro de login · payout indisponível (ele troca de par antes) · limite do dia · **resultado de operação desconhecido** · conta diferente da demo.
+
+Se uma operação ficar com resultado desconhecido, confira no app e rode `python main.py --liberar`.
+
+## 🔌 Integrações e limitações
+- **IQ Option:** usa a biblioteca **comunitária e não oficial** `iqoptionapi` (lukefeix). A IQ Option não tem API pública autorizada. A biblioteca pode quebrar quando o site muda, e automatizar a conta pode violar os termos de uso. Métodos usados: `connect`, `change_balance`, `get_balance_mode`, `get_balance`, `get_candles`, `get_all_open_time`, `get_all_profit`, `get_server_timestamp`, `buy`, `check_win_v3/v4`, `check_connect`.
+- **2FA:** o robô não contorna. Se a conta pedir, ele pergunta o código (quando a versão da biblioteca suporta).
+- **Sua API de login:** opcional, veja `docs/INTEGRACAO_LOGIN.md`.
+- **Voz:** local (`termux-tts-speak`), sem serviço externo.
+- **LLM (Groq/OpenAI):** não incluído de propósito. Todas as explicações vêm das próprias regras, sem API de terceiros.
+- **Leveza:** Python puro, sem pandas, numpy, scikit-learn ou OpenCV, porque esses pesam muito no Termux. Os indicadores e a regressão logística foram escritos à mão.
+
+## ⚠️ Aviso honesto
+Nenhuma estratégia de opções binárias tem lucro garantido. O backtest compara o robô com entradas aleatórias: se não superar o acaso, **fique na demo**. A CVM emitiu stop order contra a oferta da IQ Option no Brasil.

@@ -1,0 +1,18 @@
+{
+  "vela_seg": 60,
+  "expiracao_min": 1,
+  "voz": true,
+  "falar_hora_min": 30,
+  "reavaliar_pares_min": 15,
+  "pares": ["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "EURJPY",
+            "EURUSD-OTC", "GBPUSD-OTC", "USDJPY-OTC", "AUDCAD-OTC", "EURJPY-OTC", "GBPJPY-OTC"],
+  "risco": {
+    "banca_inicial": 50.0,
+    "entrada": 1.0,
+    "payout_referencia": 0.85,
+    "payout_minimo": 0.75,
+    "stop_gain": 5.0,
+    "stop_loss": 3.0,
+    "max_derrotas_seguidas": 3
+  }
+}

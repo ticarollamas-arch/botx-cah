@@ -1,0 +1,5 @@
+.env
+config.json
+dados/
+__pycache__/
+.pytest_cache/
