@@ -16,5 +16,5 @@ mkdir -p dados
 echo ""
 echo "Instalado! Para a VOZ funcionar, instale também o app 'Termux:API' (F-Droid)."
 echo ""
-echo "1) Testar sem login:     python main.py --simulador"
-echo "2) Conta DEMO de verdade: python main.py"
+echo "Para iniciar:  python main.py"
+echo "(ele vai pedir o e-mail e a senha da IQ Option)"

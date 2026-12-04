@@ -44,6 +44,7 @@ class CorretoraIQ:
             self.api.update_ACTIVES_OPCODE()
         except Exception:
             pass
+        self.ja_conectado = True
         return True
 
     def travar_demo(self):

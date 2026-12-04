@@ -17,15 +17,21 @@ Para a **voz**, instale também o app **Termux:API** (F-Droid).
 
 ## ▶️ Usar
 
-| Passo | Comando | O que faz |
-|---|---|---|
-| 1 | `python main.py --simulador` | Testa tudo com preços simulados, sem login |
-| 2 | `python backtest.py --ativo EURUSD-OTC --velas 3000` | Testa a estratégia no histórico real |
-| 3 | `python main.py` | Opera sozinho na **conta demo** |
-| — | `python simulador.py --acerto 0.55` | Cenários da banca: R$ 100 até R$ 10.000 |
-| — | `python -m pytest -q` | Roda os testes |
+```bash
+python main.py
+```
+1. Aparece a tela de login: digite o **e-mail** e a **senha** da IQ Option. A senha não aparece enquanto você digita e não fica salva.
+2. Ele conecta, trava na **conta demo** e mostra o saldo.
+3. O painel abre e o robô começa a operar sozinho.
 
-Na primeira execução, coloque seu e-mail no `.env`. A **senha é pedida a cada início** e não fica salva.
+Se errar a senha, ele mostra o motivo e deixa tentar de novo (3 vezes).
+
+| Outros comandos | O que faz |
+|---|---|
+| `python backtest.py --ativo EURUSD-OTC --velas 3000` | Testa a estratégia no histórico real |
+| `python simulador.py --acerto 0.55` | Cenários da banca: R$ 100 até R$ 10.000 |
+| `python main.py --simulador` | Modo teste sem login (opcional) |
+| `python -m pytest -q` | Roda os testes |
 
 **Teclas durante a execução:** `p` pausar/continuar · `v` liga/desliga voz · `x` parada de emergência · `q` sair
 

@@ -251,3 +251,50 @@ def test_robo_ciclo_completo_no_simulador():
         n = robo.memoria.db.execute("SELECT COUNT(*) FROM decisoes").fetchone()[0]
         assert n >= 3
         assert robo.estado in ("PARADO", "BLOQUEADO")
+
+
+def test_painel_cabe_na_tela_do_celular(monkeypatch):
+    import main as M
+    from dataclasses import replace
+    from cah.painel import render, visivel
+    monkeypatch.setenv("COLUMNS", "40")
+    with tempfile.TemporaryDirectory() as d:
+        cfg = replace(Config(), db=os.path.join(d, "t.db"), voz=False)
+        robo = M.Robo(cfg, SimuladorLocal(semente=1), Memoria(cfg.db), M.Voz(False), painel=True)
+        robo.velas = velas_tendencia()
+        robo.mensagem = "uma mensagem bem comprida " * 10
+        robo.ultima_decisao = DecisionEngine(robo.risco).decidir(ctx(velas_tendencia(160, ruido=0.0003)))
+        quadro = render(robo)
+        for linha in quadro.split("\n"):
+            assert visivel(linha) <= 40
+
+
+def test_login_pede_email_e_senha(monkeypatch, capsys):
+    """Simula a biblioteca da IQ Option para conferir que e-mail E senha são pedidos."""
+    import types
+    import main as M
+    recebido = {}
+
+    class FakeIQ:
+        def __init__(self, email, senha):
+            recebido["email"], recebido["senha"] = email, senha
+        def connect(self): return True, None
+        def change_balance(self, m): recebido["conta"] = m
+        def get_balance_mode(self): return "PRACTICE"
+        def get_balance(self): return 10000.0
+
+    mod = types.ModuleType("iqoptionapi.stable_api")
+    mod.IQ_Option = FakeIQ
+    monkeypatch.setitem(sys.modules, "iqoptionapi", types.ModuleType("iqoptionapi"))
+    monkeypatch.setitem(sys.modules, "iqoptionapi.stable_api", mod)
+    monkeypatch.setenv("IQ_EMAIL", "seu_email@exemplo.com")   # placeholder antigo deve ser ignorado
+    entradas = iter(["carol@teste.com"])
+    perguntas = []
+    monkeypatch.setattr("builtins.input", lambda p="": perguntas.append(p) or next(entradas))
+    monkeypatch.setattr(M.getpass, "getpass", lambda p="": perguntas.append(p) or "minhasenha")
+    monkeypatch.setattr(M.time, "sleep", lambda s: None)
+    c = M.tela_login()
+    assert c is not None and c.ja_conectado
+    assert recebido == {"email": "carol@teste.com", "senha": "minhasenha", "conta": "PRACTICE"}
+    assert any("E-mail" in p for p in perguntas) and any("Senha" in p for p in perguntas)
+    assert "exemplo" not in " ".join(perguntas)

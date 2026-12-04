@@ -1,4 +1,6 @@
-"""Painel no terminal (fundo escuro, detalhes roxos), atualizado a cada segundo."""
+"""Painel no terminal (fundo escuro, detalhes roxos), atualizado a cada segundo.
+Feito para caber na tela do celular em pé: nenhuma linha passa da largura do terminal."""
+import re
 import shutil
 from datetime import datetime
 
@@ -9,18 +11,51 @@ VERDE = "\033[38;5;82m"
 VERM = "\033[38;5;203m"
 CINZA = "\033[38;5;245m"
 AMAR = "\033[38;5;221m"
-LIMPA = "\033[H\033[J"
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def visivel(s):
+    return len(_ANSI.sub("", s))
+
+
+def cortar(s, larg):
+    """Corta pela largura VISÍVEL, preservando as cores."""
+    out, vis, i = [], 0, 0
+    while i < len(s):
+        m = _ANSI.match(s, i)
+        if m:
+            out.append(m.group())
+            i = m.end()
+            continue
+        if vis < larg:
+            out.append(s[i])
+            vis += 1
+        i += 1
+    return "".join(out) + R
+
+
+def quebrar(texto, larg, recuo="  "):
+    """Quebra texto puro em linhas que cabem na tela (máx. 2 linhas)."""
+    palavras, linhas, atual = texto.split(), [], recuo
+    for p in palavras:
+        if len(atual) + len(p) + 1 > larg and atual.strip():
+            linhas.append(atual)
+            atual = recuo
+        atual += ("" if atual == recuo else " ") + p
+    if atual.strip():
+        linhas.append(atual)
+    return linhas[:2]
 
 
 def cor_estado(e):
-    return {"OPERANDO": VERDE, "ANALISANDO": VERDE, "AGUARDANDO_RESULTADO": AMAR,
-            "PAUSADO": AMAR, "BLOQUEADO": VERM, "DESCONECTADO": VERM, "PARADO": VERM}.get(e, ROXO)
+    return {"ANALISANDO": VERDE, "AGUARDANDO_RESULTADO": AMAR, "PAUSADO": AMAR,
+            "BLOQUEADO": VERM, "DESCONECTADO": VERM, "PARADO": VERM}.get(e, ROXO)
 
 
-def grafico(velas, largura=40, altura=9):
+def grafico(velas, largura=30, altura=8):
     vs = velas[-largura:]
     if len(vs) < 2:
-        return ["(sem velas)"]
+        return ["  (aguardando velas)"]
     hi, lo = max(v.h for v in vs), min(v.l for v in vs)
     rng = (hi - lo) or 1e-9
     lin = lambda p: int(round((hi - p) / rng * (altura - 1)))
@@ -30,57 +65,57 @@ def grafico(velas, largura=40, altura=9):
         co, cc = lin(max(v.o, v.c)), lin(min(v.o, v.c))
         cor = VERDE if v.c >= v.o else VERM
         for y in range(top, bot + 1):
-            ch = "█" if co <= y <= cc else "│"
-            grade[y][x] = cor + ch + R
-    linhas = ["".join(l) for l in grade]
+            grade[y][x] = cor + ("█" if co <= y <= cc else "│") + R
+    linhas = [" " + "".join(l) for l in grade]
     linhas[0] += f" {CINZA}{hi:.5f}{R}"
     linhas[-1] += f" {CINZA}{lo:.5f}{R}"
     return linhas
 
 
 def render(s) -> str:
-    """s = objeto Robo (main.py)."""
-    larg = min(shutil.get_terminal_size((60, 30)).columns, 80)
+    """s = objeto Robo (main.py). Retorna o quadro inteiro, sem piscar a tela."""
+    larg = max(30, min(shutil.get_terminal_size((44, 30)).columns, 70))
     r = s.risco
     agora = datetime.fromtimestamp(s.hora)
     fecha = s.cfg.vela_seg - (s.hora % s.cfg.vela_seg)
-    linha = ROXO + "─" * larg + R
-    out = [LIMPA, ROXO_F + " CONVITES CAH  ·  IA BOT  ·  CONTA DEMO".ljust(larg) + R, linha]
-    out.append(f" Robô: {cor_estado(s.estado)}{s.estado}{R}   Login: {VERDE if s.auth_ok else VERM}{'OK' if s.auth_ok else 'NÃO'}{R}"
-               f"   Corretora: {VERDE if s.conectado else VERM}{'conectada' if s.conectado else 'offline'}{R} {CINZA}({s.corretora.nome}){R}")
-    out.append(f" {ROXO}⏱ {agora:%H:%M:%S}{R}  vela fecha em {AMAR}{fecha:4.1f}s{R}   Ativo: {ROXO_F}{s.ativo or '-'}{R}"
-               f"  payout: {(f'{s.payout*100:.0f}%') if s.payout else '-'}   voz: {'on' if s.voz.ativa else 'off'}")
-    out.append(linha)
-    for l in grafico(s.velas, largura=max(20, larg - 14)):
-        out.append(" " + l)
-    out.append(linha)
-    acc = r.assertividade
+    sep = ROXO + "─" * larg + R
+    L = [ROXO_F + " CONVITES CAH · IA BOT" + R, f" {AMAR}CONTA DEMO{R}  {CINZA}{s.corretora.nome}{R}", sep]
+    L.append(f" Robô: {cor_estado(s.estado)}{s.estado}{R}")
+    L.append(f" Login {VERDE+'OK' if s.auth_ok else VERM+'NÃO'}{R}  Corretora {VERDE+'online' if s.conectado else VERM+'offline'}{R}")
+    L.append(f" {ROXO}⏱ {agora:%H:%M:%S}{R}  vela fecha em {AMAR}{fecha:2.0f}s{R}")
+    pay = f"{s.payout*100:.0f}%" if s.payout else "-"
+    L.append(f" Par {ROXO_F}{s.ativo or '-'}{R}  payout {pay}  voz {'on' if s.voz.ativa else 'off'}")
+    L.append(sep)
+    L += grafico(s.velas, largura=max(15, larg - 10))
+    L.append(sep)
+    acc = f"{r.assertividade:.0%}" if r.assertividade is not None else "-"
     pl = r.lucro_dia
-    out.append(f" Saldo virtual: {ROXO_F}R$ {r.saldo_virtual:.2f}{R}   Saldo demo corretora: {s.saldo_demo if s.saldo_demo is not None else '-'}")
-    out.append(f" Hoje: {(VERDE if pl >= 0 else VERM)}{pl:+.2f}{R}   W/L/E: {r.vitorias}/{r.derrotas}/{r.empates}"
-               f"   Assertividade: {f'{acc:.0%}' if acc is not None else '-'}   Drawdown máx: {r.drawdown_max:.2f}")
-    out.append(f" {CINZA}Limites → entrada fixa {r.r.entrada:.2f} | stop gain +{r.r.stop_gain:.2f} | stop loss -{r.r.stop_loss:.2f}"
-               f" | máx {r.r.max_derrotas_seguidas} derrotas seguidas (agora {r.derrotas_seguidas}) | sem martingale{R}")
-    out.append(linha)
+    L.append(f" Saldo virtual {ROXO_F}R$ {r.saldo_virtual:.2f}{R}")
+    if s.saldo_demo is not None:
+        L.append(f" Saldo demo corretora {s.saldo_demo:.2f}")
+    L.append(f" Hoje {VERDE if pl >= 0 else VERM}{pl:+.2f}{R}  W/L/E {r.vitorias}/{r.derrotas}/{r.empates}  acerto {acc}")
+    L.append(f" Drawdown máx {r.drawdown_max:.2f}  derrotas seguidas {r.derrotas_seguidas}/{r.r.max_derrotas_seguidas}")
+    L.append(f" {CINZA}Entrada {r.r.entrada:.2f} · stop +{r.r.stop_gain:.0f}/-{r.r.stop_loss:.0f} · sem gale{R}")
+    L.append(sep)
     d = s.ultima_decisao
     if d:
-        cor = VERDE if d.estado.startswith(("CALL", "PUT")) else AMAR if d.estado == "AGUARDAR" else VERM
-        out.append(f" Decisão: {cor}{d.estado}{R} {CINZA}{datetime.fromtimestamp(d.timestamp):%H:%M:%S}{R}")
-        out.append(f"  {d.justificativa[:larg*2]}")
-        for f in d.favor[:3]:
-            out.append(f"  {VERDE}+{R} {f[:larg-4]}")
-        for c in d.contra[:3]:
-            out.append(f"  {VERM}-{R} {c[:larg-4]}")
-    out.append(linha)
-    out.append(f" {ROXO}Histórico{R}")
-    for ts, ativo, estado, just, res, lucro in s.memoria.ultimas(5):
-        if not estado.startswith(("CALL", "PUT")):
-            continue
-        cor = VERDE if res == "WIN" else VERM if res == "LOSS" else AMAR
-        out.append(f"  {datetime.fromtimestamp(ts):%H:%M} {ativo:<11} {estado[:4]} {cor}{res or '...':<6}{R} {lucro if lucro is not None else ''}")
-    out.append(f" {CINZA}Aprendizado: {s.aprendizado.relatorio[:larg*2]}{R}")
-    out.append(linha)
-    out.append(f" {ROXO}[p]{R} pausar/continuar  {ROXO}[v]{R} voz  {VERM}[x]{R} PARADA DE EMERGÊNCIA  {ROXO}[q]{R} sair")
+        cor = VERDE if d.direcao else AMAR if d.estado == "AGUARDAR" else VERM
+        L.append(f" {cor}{d.estado}{R} {CINZA}{datetime.fromtimestamp(d.timestamp):%H:%M:%S}{R}")
+        L += quebrar(d.justificativa, larg)
+        for f in d.favor[:2]:
+            L.append(f" {VERDE}+{R} {f}")
+        for c in d.contra[:2]:
+            L.append(f" {VERM}-{R} {c}")
+        L.append(sep)
+    ops = [x for x in s.memoria.ultimas(4)]
+    if ops:
+        L.append(f" {ROXO}Últimas entradas{R}")
+        for ts, ativo, estado, _, res, lucro in ops:
+            cor = VERDE if res == "WIN" else VERM if res == "LOSS" else AMAR
+            L.append(f"  {datetime.fromtimestamp(ts):%H:%M} {ativo} {estado[:4]} {cor}{res or '...'}{R} {'' if lucro is None else f'{lucro:+.2f}'}")
+        L.append(sep)
+    L.append(f" {ROXO}p{R} pausar  {ROXO}v{R} voz  {VERM}x{R} emergência  {ROXO}q{R} sair")
     if s.mensagem:
-        out.append(f" {AMAR}{s.mensagem[:larg*2]}{R}")
-    return "\n".join(out)
+        L += [AMAR + l + R for l in quebrar(s.mensagem, larg, " ")]
+    # \033[H volta ao topo; \033[K limpa o resto de cada linha; \033[J limpa abaixo → sem bagunça
+    return "\033[H" + "\n".join(cortar(l, larg) + "\033[K" for l in L) + "\n\033[J"

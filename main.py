@@ -83,7 +83,8 @@ class Robo:
         if not ok:
             raise Parada(f"erro de autenticação: {motivo}")
         try:
-            await self.chamar(self.corretora.conectar, timeout=60)
+            if not getattr(self.corretora, "ja_conectado", False):   # tela_login já conectou
+                await self.chamar(self.corretora.conectar, timeout=60)
         except ErroAutenticacao as e:
             raise Parada(f"erro de autenticação: {e}")
         except ErroAmbiente as e:
@@ -273,6 +274,7 @@ class Robo:
             self.parar = True
 
     async def painel_loop(self):
+        sys.stdout.write("\033[H\033[J")
         while not self.parar:
             try:
                 self.hora = self.corretora.hora_servidor()
@@ -326,6 +328,51 @@ async def rodar(robo):
             termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, antigo)
 
 
+def tela_login(tentativas=3):
+    """Login na IQ Option ANTES do painel abrir: pede e-mail e senha, mostra o erro e deixa tentar de novo."""
+    from cah.painel import ROXO, ROXO_F, VERDE, VERM, CINZA, R
+    sys.stdout.write("\033[H\033[J")
+    print(f"{ROXO_F}  CONVITES CAH · IA BOT{R}")
+    print(f"{ROXO}  Login na IQ Option (conta DEMO){R}\n")
+    salvo = os.environ.get("IQ_EMAIL", "").strip()
+    if "exemplo" in salvo or "@" not in salvo:
+        salvo = ""
+    for n in range(1, tentativas + 1):
+        dica = f" [{salvo}]" if salvo else ""
+        email = input(f"  E-mail{dica}: ").strip() or salvo
+        if "@" not in email:
+            print(f"  {VERM}E-mail inválido.{R}\n")
+            continue
+        senha = getpass.getpass("  Senha (não aparece enquanto digita): ")
+        if not senha:
+            print(f"  {VERM}Senha vazia.{R}\n")
+            continue
+        print(f"\n  {CINZA}Conectando...{R}", flush=True)
+        c = CorretoraIQ(email, senha, pedir_2fa=lambda: input("  Código 2FA (SMS/app): ").strip())
+        del senha
+        try:
+            c.conectar()
+        except ErroAutenticacao as e:
+            print(f"  {VERM}Login recusado: {e}{R}  (tentativa {n}/{tentativas})\n")
+            continue
+        except ErroAmbiente as e:
+            print(f"  {VERM}Não foi possível travar na conta DEMO: {e}{R}")
+            return None
+        except Exception as e:
+            print(f"  {VERM}Erro de conexão: {e}{R}  (tentativa {n}/{tentativas})\n")
+            continue
+        try:
+            saldo = c.saldo()
+        except Exception:
+            saldo = "?"
+        print(f"  {VERDE}Conectado! Conta DEMO · saldo {saldo}{R}")
+        print(f"  {CINZA}Abrindo o painel...{R}")
+        time.sleep(2)
+        return c
+    print(f"  {VERM}Não foi possível entrar. Confira e-mail e senha no app da IQ Option.{R}")
+    return None
+
+
 def main():
     ap = argparse.ArgumentParser(description="Convites Cah — IA Bot (somente DEMO)")
     ap.add_argument("--simulador", action="store_true", help="usa preços simulados (sem login)")
@@ -349,10 +396,9 @@ def main():
     if a.simulador:
         corretora = SimuladorLocal(velocidade=a.rapido)
     else:
-        email = os.environ.get("IQ_EMAIL") or input("E-mail da IQ Option: ").strip()
-        senha = getpass.getpass("Senha da IQ Option (não aparece, não é salva): ")
-        corretora = CorretoraIQ(email, senha, pedir_2fa=lambda: input("Código 2FA: ").strip())
-        del senha
+        corretora = tela_login()
+        if corretora is None:
+            return
     robo = Robo(cfg, corretora, Memoria(cfg.db), Voz(cfg.voz and not a.sem_voz), painel=not a.sem_painel)
 
     async def com_limite():
